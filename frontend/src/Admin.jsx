@@ -49,6 +49,7 @@ function Admin() {
   const [historyMessage, setHistoryMessage] = useState("");
   const [historyDateFilter, setHistoryDateFilter] = useState("");
   const [historyMarketFilter, setHistoryMarketFilter] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
 
   function persist(nextMarkets) {
     saveMarkets(nextMarkets);
@@ -216,6 +217,7 @@ function Admin() {
         : "Historical result saved successfully.",
     );
   }
+
   const filteredHistory = historyRecords
     .filter((record) =>
       historyDateFilter ? record.date === historyDateFilter : true,
@@ -223,7 +225,28 @@ function Admin() {
     .filter((record) =>
       historyMarketFilter ? record.marketName === historyMarketFilter : true,
     )
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .filter((record) => {
+      const search = historySearch.trim().toLowerCase();
+
+      if (!search) return true;
+
+      return (
+        (record.marketName || "").toLowerCase().includes(search) ||
+        (record.result || "").toLowerCase().includes(search) ||
+        (record.date || "").toLowerCase().includes(search)
+      );
+    })
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const today = getTodayDate();
+  const todayHistoryCount = historyRecords.filter(
+    (record) => record.date === today,
+  ).length;
+
+  const historicalResultsCount = historyRecords.length;
+
+  const latestHistoryRecord = [...historyRecords].sort((a, b) =>
+    (b.date || "").localeCompare(a.date || ""),
+  )[0];
   return (
     <div className="app admin-page">
       <header className="site-header">
@@ -315,7 +338,56 @@ function Admin() {
             <strong className="storage-label">Local</strong>
             <small>Saved in this browser</small>
           </div>
+
+          <div className="admin-stat">
+            <div className="admin-stat-top">
+              <span>Historical Results</span>
+              <span className="admin-stat-icon published-icon">
+                <CalendarDays size={20} />
+              </span>
+            </div>
+
+            <strong>{historicalResultsCount}</strong>
+            <small>Total saved historical records</small>
+          </div>
+
+          <div className="admin-stat">
+            <div className="admin-stat-top">
+              <span>Today's Results</span>
+              <span className="admin-stat-icon pending-icon">
+                <CheckCircle2 size={20} />
+              </span>
+            </div>
+
+            <strong>{todayHistoryCount}</strong>
+            <small>Historical records for today</small>
+          </div>
         </div>
+
+        <section className="admin-panel">
+          <div className="admin-panel-heading">
+            <div>
+              <h2>Latest Result Activity</h2>
+              <p>Most recent historical result saved in your browser.</p>
+            </div>
+            <Clock3 size={23} />
+          </div>
+
+          {latestHistoryRecord ? (
+            <div className="admin-latest-activity">
+              <div>
+                <strong>{latestHistoryRecord.marketName}</strong>
+                <p>Date: {latestHistoryRecord.date}</p>
+              </div>
+
+              <span className="table-result">{latestHistoryRecord.result}</span>
+            </div>
+          ) : (
+            <div className="admin-empty">
+              No historical results have been saved yet.
+            </div>
+          )}
+        </section>
 
         <section className="admin-panel">
           <div className="admin-panel-heading">
@@ -497,6 +569,16 @@ function Admin() {
 
           <div className="admin-form history-filters">
             <label>
+              Search results
+              <input
+                type="search"
+                value={historySearch}
+                onChange={(event) => setHistorySearch(event.target.value)}
+                placeholder="Search market, result, or date..."
+              />
+            </label>
+
+            <label>
               Filter by date
               <input
                 type="date"
@@ -519,6 +601,20 @@ function Admin() {
                 ))}
               </select>
             </label>
+
+            <div className="admin-filter-actions">
+              <button
+                type="button"
+                className="back-button"
+                onClick={() => {
+                  setHistorySearch("");
+                  setHistoryDateFilter("");
+                  setHistoryMarketFilter("");
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
           </div>
 
           {filteredHistory.length === 0 ? (
