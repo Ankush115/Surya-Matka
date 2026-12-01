@@ -314,7 +314,7 @@ function App() {
           <a className="footer-brand" href="#home">
             SURYA MATKA
           </a>
-          <p>© 2026 SuryaMatka · Frontend demonstration</p>
+          <p>© 2026 SuryaMatka</p>
         </div>
       </footer>
     </div>
