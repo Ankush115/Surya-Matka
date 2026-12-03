@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Menu,
   X,
@@ -6,30 +6,23 @@ import {
   Clock3,
   CalendarDays,
   ChevronRight,
-  ArrowLeft,
 } from "lucide-react";
-import { useNavigate, Link } from "react-router-dom";
-import { useEffect } from "react";
-import { loadMarkets } from "./marketData";
-import { loadResultHistory } from "./resultHistory";
+import { useNavigate } from "react-router-dom";
+import { loadMarkets, fetchMarketsFromApi } from "./marketData";
+import { loadResultHistory, saveResultHistory } from "./resultHistory";
+import { loadAndMigrateHistory } from "./historyApi";
 import "./App.css";
 
-export const markets = [
-  { name: "KALYAN", time: "04:30 PM", result: "245-18-890" },
-  { name: "MAIN BAZAR", time: "06:30 PM", result: "130-42-578" },
-  { name: "MILAN DAY", time: "03:15 PM", result: "356-47-124" },
-  { name: "RAJDHANI", time: "08:30 PM", result: "120-35-670" },
-  { name: "KALYAN NIGHT", time: "09:30 PM", result: "Not published" },
-  { name: "MILAN NIGHT", time: "10:00 PM", result: "Not published" },
-];
+function getWeekday(dateValue) {
+  if (!dateValue) return "—";
+  const parsedDate = new Date(`${dateValue}T00:00:00`);
+  if (Number.isNaN(parsedDate.getTime())) return "—";
+  return parsedDate.toLocaleDateString("en-IN", { weekday: "long" });
+}
 
-// const weeklyResults = [
-//   { day: "Monday", date: "Demo date", result: "245-18-890" },
-//   { day: "Tuesday", date: "Demo date", result: "130-42-578" },
-//   { day: "Wednesday", date: "Demo date", result: "356-47-124" },
-//   { day: "Thursday", date: "Demo date", result: "120-35-670" },
-//   { day: "Friday", date: "Demo date", result: "Not published" },
-// ];
+function getRecordKey(record) {
+  return record.id || record._id || `${record.marketName}-${record.date}`;
+}
 
 function App() {
   const [search, setSearch] = useState("");
@@ -39,35 +32,69 @@ function App() {
 
   const [markets, setMarkets] = useState(loadMarkets);
   const [historyRecords, setHistoryRecords] = useState(loadResultHistory);
+  const [dataMessage, setDataMessage] = useState("");
 
   useEffect(() => {
-    const refreshMarkets = () => setMarkets(loadMarkets());
-    const refreshHistory = () => setHistoryRecords(loadResultHistory());
+    let cancelled = false;
 
-    window.addEventListener("focus", refreshMarkets);
-    window.addEventListener("markets-updated", refreshMarkets);
-    window.addEventListener("focus", refreshHistory);
-    window.addEventListener("storage", refreshHistory);
-    window.addEventListener("history-updated", refreshHistory);
+    async function refreshMarkets() {
+      try {
+        const apiMarkets = await fetchMarketsFromApi();
+        if (!cancelled && Array.isArray(apiMarkets)) {
+          setMarkets(apiMarkets);
+          setDataMessage("");
+        }
+      } catch {
+        if (!cancelled) {
+          setMarkets(loadMarkets());
+          setDataMessage("Showing saved browser data because the server is unavailable.");
+        }
+      }
+    }
+
+    async function refreshHistory() {
+      try {
+        const records = await loadAndMigrateHistory();
+        if (!cancelled) {
+          const safeRecords = Array.isArray(records) ? records : [];
+          setHistoryRecords(safeRecords);
+          saveResultHistory(safeRecords);
+        }
+      } catch {
+        if (!cancelled) setHistoryRecords(loadResultHistory());
+      }
+    }
+
+    const handleMarketsUpdated = () => { void refreshMarkets(); };
+    const handleHistoryUpdated = () => { void refreshHistory(); };
+
+    void refreshMarkets();
+    void refreshHistory();
+    window.addEventListener("focus", handleMarketsUpdated);
+    window.addEventListener("focus", handleHistoryUpdated);
+    window.addEventListener("markets-updated", handleMarketsUpdated);
+    window.addEventListener("history-updated", handleHistoryUpdated);
 
     return () => {
-      window.removeEventListener("focus", refreshMarkets);
-      window.removeEventListener("markets-updated", refreshMarkets);
-      window.removeEventListener("focus", refreshHistory);
-      window.removeEventListener("storage", refreshHistory);
-      window.removeEventListener("history-updated", refreshHistory);
+      cancelled = true;
+      window.removeEventListener("focus", handleMarketsUpdated);
+      window.removeEventListener("focus", handleHistoryUpdated);
+      window.removeEventListener("markets-updated", handleMarketsUpdated);
+      window.removeEventListener("history-updated", handleHistoryUpdated);
     };
   }, []);
 
   const filteredMarkets = markets.filter((market) =>
-    market.name.toLowerCase().includes(search.toLowerCase()),
+    String(market.name || "").toLowerCase().includes(search.toLowerCase()),
+  );
+
+  const sortedHistoryRecords = [...historyRecords].sort((a, b) =>
+    String(b.date || "").localeCompare(String(a.date || "")),
   );
 
   const closeMenu = () => setMenuOpen(false);
 
-  const recentHistory = [...historyRecords]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 5);
+  
 
   return (
     <div className="app" id="home">
@@ -116,6 +143,8 @@ function App() {
         </div>
       </header>
 
+      {dataMessage && <div className="container table-note" role="status">{dataMessage}</div>}
+
       <main>
         <section className="hero">
           <div className="container hero-content">
@@ -136,12 +165,8 @@ function App() {
                 <CalendarDays size={21} />
                 <span>Market Directory</span>
               </div>
-              <div className="hero-panel-number">
-                {String(markets.length).padStart(2, "0")}
-              </div>
-              <p>
-                {markets.length === 1 ? "Market listing" : "Market listings"}
-              </p>
+              <div className="hero-panel-number">{markets.length.toString().padStart(2, "0")}</div>
+              <p>Sample market listings</p>
               <div className="hero-panel-divider" />
               <span className="hero-panel-footnote">
                 Information shown is for frontend demonstration only.
@@ -165,7 +190,7 @@ function App() {
             <div>
               <span className="section-tag">MARKET DIRECTORY</span>
               <h2>Market List</h2>
-              <p>Browse the sample market schedule below.</p>
+              <p>Browse the market schedule managed from your admin dashboard.</p>
             </div>
 
             <label className="search-box">
@@ -206,22 +231,7 @@ function App() {
                   {" "}
                   <div className="market-card-heading">
                     <span className="market-letter">S</span>
-
-                    <span
-                      className={`market-status ${
-                        market.result &&
-                        market.result.trim() !== "" &&
-                        market.result.trim().toLowerCase() !== "not published"
-                          ? "market-status-published"
-                          : "market-status-pending"
-                      }`}
-                    >
-                      {market.result &&
-                      market.result.trim() !== "" &&
-                      market.result.trim().toLowerCase() !== "not published"
-                        ? "RESULT PUBLISHED"
-                        : "RESULT PENDING"}
-                    </span>
+                    <span className="schedule-badge">SCHEDULE</span>
                   </div>
                   <h3>{market.name}</h3>
                   <div className="result-label">Sample result</div>
@@ -248,7 +258,7 @@ function App() {
               <div>
                 <span className="section-tag">RESULT ARCHIVE</span>
                 <h2>Recent Result Information</h2>
-                <p>A sample table layout for published market information.</p>
+                <p>Latest historical records saved through the admin dashboard.</p>
               </div>
             </div>
 
@@ -256,40 +266,40 @@ function App() {
               <table className="results-table">
                 <thead>
                   <tr>
-                    <th>Market Name</th>
+                    <th>Day</th>
                     <th>Date</th>
-                    <th>Result</th>
+                    <th>Sample result</th>
+                    <th>Status</th>
                   </tr>
                 </thead>
-
                 <tbody>
-                  {recentHistory.length > 0 ? (
-                    recentHistory.map((record) => (
-                      <tr key={record.id}>
-                        <td>{record.marketName}</td>
-                        <td>{record.date}</td>
-                        <td className="table-result">{record.result}</td>
+                  {sortedHistoryRecords.length > 0 ? (
+                    sortedHistoryRecords.slice(0, 10).map((item) => (
+                      <tr key={getRecordKey(item)}>
+                        <td>{getWeekday(item.date)}</td>
+                        <td>{item.date || "—"}</td>
+                        <td>
+                          <strong>{item.marketName || "Market"}</strong>
+                          <div className="table-result">{item.result || "Not published"}</div>
+                        </td>
+                        <td>
+                          <span className={item.result && item.result !== "Not published" ? "status status-demo" : "status status-pending"}>
+                            {item.result && item.result !== "Not published" ? "Published" : "Pending"}
+                          </span>
+                        </td>
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan="3">No historical results available yet.</td>
+                      <td colSpan="4">No historical results have been published yet.</td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
-
             <p className="table-note">
-              Dates and results are placeholders and should be replaced with
-              verified information when your data source is ready.
+              Showing the latest saved historical results. Results are provided for informational display only.
             </p>
-
-            <div className="view-all-results-wrapper">
-              <Link to="/results" className="view-all-results-btn">
-                View All Results <ChevronRight size={18} />
-              </Link>
-            </div>
           </div>
         </section>
 
@@ -298,9 +308,7 @@ function App() {
             <span className="section-tag">ABOUT THIS WEBSITE</span>
             <h2>Simple Market Information</h2>
             <p>
-              SuryaMatka is being developed as a responsive information website.
-              Market schedules and results can be connected to a database in a
-              later development step.
+              SuryaMatka displays market schedules and historical records managed through its admin dashboard and backend API.
             </p>
             <a href="#home" className="text-link">
               Back to top ↑
@@ -314,7 +322,7 @@ function App() {
           <a className="footer-brand" href="#home">
             SURYA MATKA
           </a>
-          <p>© 2026 SuryaMatka</p>
+          <p>© 2026 SuryaMatka · Market information</p>
         </div>
       </footer>
     </div>
