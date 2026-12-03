@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -13,8 +13,21 @@ import {
   Clock3,
   CalendarDays,
 } from "lucide-react";
-import { loadMarkets, saveMarkets } from "./marketData";
+import {
+  loadMarkets,
+  saveMarkets,
+  fetchMarketsFromApi,
+  createMarketApi,
+  updateMarketApi,
+  deleteMarketApi,
+} from "./marketData";
 import { loadResultHistory, saveResultHistory } from "./resultHistory";
+import {
+  loadAndMigrateHistory,
+  fetchHistoryFromApi,
+  saveHistoryToApi,
+  deleteHistoryFromApi,
+} from "./historyApi";
 import "./App.css";
 
 const emptyForm = {
@@ -82,8 +95,82 @@ function Admin() {
   const [form, setForm] = useState(emptyForm);
   const [editingName, setEditingName] = useState(null);
   const [message, setMessage] = useState("");
+  const [apiStatus, setApiStatus] = useState("connecting");
+  const [isSavingMarket, setIsSavingMarket] = useState(false);
+
+  // Load markets from the Express API. If the API is empty on the first
+  // connection, seed it with the markets already saved in this browser.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function initialiseMarkets() {
+      try {
+        let apiMarkets = await fetchMarketsFromApi();
+
+        if (apiMarkets.length === 0) {
+          const browserMarkets = loadMarkets();
+          const seededMarkets = [];
+
+          for (const market of browserMarkets) {
+            const createdMarket = await createMarketApi(market);
+            seededMarkets.push(createdMarket);
+          }
+
+          apiMarkets = seededMarkets;
+        }
+
+        if (cancelled) return;
+
+        saveMarkets(apiMarkets);
+        setMarkets(apiMarkets);
+        setApiStatus("connected");
+        window.dispatchEvent(new Event("markets-updated"));
+      } catch (error) {
+        if (cancelled) return;
+        setApiStatus("offline");
+        setMessage(
+          `Could not connect to the API. Start the server and refresh. ${error.message}`,
+        );
+      }
+    }
+
+    initialiseMarkets();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [historyRecords, setHistoryRecords] = useState(loadResultHistory);
+
+  // Load historical results from the Express API and migrate old browser data
+  // if the server does not contain any historical records yet.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function initialiseHistory() {
+      try {
+        const records = await loadAndMigrateHistory();
+        if (cancelled) return;
+
+        saveResultHistory(records);
+        setHistoryRecords(records);
+        setHistoryMessage("");
+        window.dispatchEvent(new Event("history-updated"));
+      } catch (error) {
+        if (cancelled) return;
+        setHistoryMessage(
+          `Could not load historical results from the server: ${error.message}`,
+        );
+      }
+    }
+
+    initialiseHistory();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [historyForm, setHistoryForm] = useState({
     marketName: "",
@@ -96,15 +183,15 @@ function Admin() {
   const [historyMarketFilter, setHistoryMarketFilter] = useState("");
   const [historySearch, setHistorySearch] = useState("");
 
-  // Save market changes
+  // Cache API results locally for the homepage and other components.
   function persist(nextMarkets) {
     saveMarkets(nextMarkets);
     setMarkets(nextMarkets);
     window.dispatchEvent(new Event("markets-updated"));
   }
 
-  // Add or update a market
-  function handleSubmit(event) {
+  // Add a market or update the selected market through the Express API.
+  async function handleSubmit(event) {
     event.preventDefault();
 
     const name = form.name.trim().toUpperCase();
@@ -113,6 +200,11 @@ function Admin() {
 
     if (!name || !time) {
       setMessage("Please enter a market name and timing.");
+      return;
+    }
+
+    if (apiStatus !== "connected") {
+      setMessage("The API is not connected. Start the server and refresh this page.");
       return;
     }
 
@@ -127,25 +219,49 @@ function Admin() {
       return;
     }
 
-    let nextMarkets;
+    setIsSavingMarket(true);
+    setMessage("");
 
-    if (editingName !== null) {
-      nextMarkets = markets.map((market) =>
-        market.name === editingName ? { name, time, result } : market,
+    try {
+      let savedMarket;
+      let nextMarkets;
+
+      if (editingName !== null) {
+        const existingMarket = markets.find(
+          (market) => market.name === editingName,
+        );
+
+        if (!existingMarket?.id) {
+          throw new Error("This market has no API ID. Refresh the page and try again.");
+        }
+
+        savedMarket = await updateMarketApi(existingMarket.id, {
+          name,
+          time,
+          result,
+        });
+
+        nextMarkets = markets.map((market) =>
+          market.id === existingMarket.id ? savedMarket : market,
+        );
+      } else {
+        savedMarket = await createMarketApi({ name, time, result });
+        nextMarkets = [...markets, savedMarket];
+      }
+
+      persist(nextMarkets);
+      setForm(emptyForm);
+      setEditingName(null);
+      setMessage(
+        editingName !== null
+          ? "Market updated successfully on the server."
+          : "Market added successfully to the server.",
       );
-    } else {
-      nextMarkets = [...markets, { name, time, result }];
+    } catch (error) {
+      setMessage(`Could not save market: ${error.message}`);
+    } finally {
+      setIsSavingMarket(false);
     }
-
-    persist(nextMarkets);
-    setForm(emptyForm);
-    setEditingName(null);
-
-    setMessage(
-      editingName !== null
-        ? "Market updated successfully."
-        : "Market added successfully.",
-    );
   }
 
   // Start editing a market
@@ -153,7 +269,7 @@ function Admin() {
     setForm({
       name: market.name,
       time: market.time,
-      result: market.result,
+      result: market.result || "Not published",
     });
 
     setEditingName(market.name);
@@ -169,53 +285,62 @@ function Admin() {
     setMessage("");
   }
 
-  // Delete a market
-  function deleteMarket(name) {
+  // Delete a market through the Express API.
+  async function deleteMarket(name) {
     const confirmed = window.confirm(
       `Delete ${name} from your market list?`,
     );
 
     if (!confirmed) return;
 
-    persist(markets.filter((market) => market.name !== name));
-
-    if (editingName === name) {
-      cancelEdit();
-    }
-
-    setMessage("Market deleted.");
-  }
-
-  // Delete a historical result
-  function deleteHistoryRecord(id) {
-    const confirmed = window.confirm(
-      "Delete this historical result?",
-    );
-
-    if (!confirmed) return;
-
-    const nextRecords = historyRecords.filter(
-      (record) => record.id !== id,
-    );
-
-    const saved = saveResultHistory(nextRecords);
-
-    if (!saved) {
-      setHistoryMessage(
-        "Could not delete the historical result.",
-      );
+    if (apiStatus !== "connected") {
+      setMessage("The API is not connected. Start the server and refresh this page.");
       return;
     }
 
-    setHistoryRecords(nextRecords);
+    const marketToDelete = markets.find((market) => market.name === name);
 
-    window.dispatchEvent(new Event("history-updated"));
+    if (!marketToDelete?.id) {
+      setMessage("This market has no API ID. Refresh the page and try again.");
+      return;
+    }
 
-    setHistoryMessage("Historical result deleted.");
+    try {
+      await deleteMarketApi(marketToDelete.id);
+      persist(markets.filter((market) => market.id !== marketToDelete.id));
+
+      if (editingName === name) {
+        cancelEdit();
+      }
+
+      setMessage("Market deleted from the server.");
+    } catch (error) {
+      setMessage(`Could not delete market: ${error.message}`);
+    }
   }
 
-  // Add or update a historical result
-  function handleHistorySubmit(event) {
+  // Delete a historical result from the Express API.
+  async function deleteHistoryRecord(id) {
+    const confirmed = window.confirm("Delete this historical result?");
+    if (!confirmed) return;
+
+    try {
+      await deleteHistoryFromApi(id);
+      const nextRecords = await fetchHistoryFromApi();
+
+      saveResultHistory(nextRecords);
+      setHistoryRecords(nextRecords);
+      window.dispatchEvent(new Event("history-updated"));
+      setHistoryMessage("Historical result deleted successfully.");
+    } catch (error) {
+      setHistoryMessage(
+        `Could not delete the historical result: ${error.message}`,
+      );
+    }
+  }
+
+  // Add or update a historical result through the Express API.
+  async function handleHistorySubmit(event) {
     event.preventDefault();
 
     const market = markets.find(
@@ -231,9 +356,7 @@ function Admin() {
     const date = historyForm.date;
 
     if (!date || !result) {
-      setHistoryMessage(
-        "Please select a date and enter a result.",
-      );
+      setHistoryMessage("Please select a date and enter a result.");
       return;
     }
 
@@ -242,55 +365,30 @@ function Admin() {
       return;
     }
 
-    const existingRecord = historyRecords.find(
-      (record) =>
-        record.marketName === market.name &&
-        record.date === date,
-    );
+    try {
+      await saveHistoryToApi({
+        marketName: market.name,
+        date,
+        result,
+      });
 
-    let nextRecords;
+      const nextRecords = await fetchHistoryFromApi();
+      saveResultHistory(nextRecords);
+      setHistoryRecords(nextRecords);
+      window.dispatchEvent(new Event("history-updated"));
 
-    if (existingRecord) {
-      nextRecords = historyRecords.map((record) =>
-        record.marketName === market.name &&
-        record.date === date
-          ? { ...record, result }
-          : record,
-      );
-    } else {
-      nextRecords = [
-        ...historyRecords,
-        {
-          id: `${market.name}-${date}-${Date.now()}`,
-          marketName: market.name,
-          date,
-          result,
-        },
-      ];
-    }
+      setHistoryForm({
+        marketName: market.name,
+        date: getTodayDate(),
+        result: "",
+      });
 
-    const saved = saveResultHistory(nextRecords);
-
-    if (!saved) {
+      setHistoryMessage("Historical result saved successfully on the server.");
+    } catch (error) {
       setHistoryMessage(
-        "Could not save the record. Check your browser storage.",
+        `Could not save the historical result: ${error.message}`,
       );
-      return;
     }
-
-    setHistoryRecords(nextRecords);
-
-    setHistoryForm({
-      marketName: market.name,
-      date: getTodayDate(),
-      result: "",
-    });
-
-    setHistoryMessage(
-      existingRecord
-        ? "Historical result updated successfully."
-        : "Historical result saved successfully.",
-    );
   }
 
   // Filter and sort historical results
@@ -440,8 +538,8 @@ function Admin() {
               </span>
             </div>
 
-            <strong className="storage-label">Local</strong>
-            <small>Saved in this browser</small>
+            <strong className="storage-label">API</strong>
+            <small>{apiStatus === "connected" ? "Connected to server" : apiStatus === "connecting" ? "Connecting..." : "Server unavailable"}</small>
           </div>
 
           <div className="admin-stat">
@@ -578,11 +676,14 @@ function Admin() {
               <button
                 type="submit"
                 className="primary-button admin-submit"
+                disabled={isSavingMarket || apiStatus !== "connected"}
               >
                 <Plus size={17} />
-                {editingName !== null
-                  ? "Save Changes"
-                  : "Add Market"}
+                {isSavingMarket
+                  ? "Saving..."
+                  : editingName !== null
+                    ? "Save Changes"
+                    : "Add Market"}
               </button>
 
               {editingName !== null && (
@@ -641,7 +742,7 @@ function Admin() {
 
                 {markets.map((market) => (
                   <option
-                    key={market.name}
+                    key={market.id || market.name}
                     value={market.name}
                   >
                     {market.name}
@@ -756,7 +857,7 @@ function Admin() {
 
                 {markets.map((market) => (
                   <option
-                    key={market.name}
+                    key={market.id || market.name}
                     value={market.name}
                   >
                     {market.name}
@@ -874,7 +975,7 @@ function Admin() {
 
                 <tbody>
                   {markets.map((market) => (
-                    <tr key={market.name}>
+                    <tr key={market.id || market.name}>
                       <td data-label="Market">
                         <strong>{market.name}</strong>
                       </td>
@@ -924,9 +1025,8 @@ function Admin() {
         </section>
 
         <p className="admin-disclaimer">
-          Changes are stored locally in this browser, not in a
-          shared database. This demo panel does not include
-          authentication.
+          Market changes are saved through the Express API to the server's JSON file.
+          Historical results are still stored in this browser. This demo panel does not include authentication.
         </p>
       </main>
 

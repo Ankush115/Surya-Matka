@@ -1,0 +1,38 @@
+[
+  {
+    "id": "867bb391-dad1-411a-8281-393cc3793853",
+    "name": "KALYAN",
+    "time": "04:30 PM",
+    "result": "245-18-890000"
+  },
+  {
+    "id": "623defb1-dd9b-4103-8aa0-848345ebaaf2",
+    "name": "MAIN BAZAR",
+    "time": "06:30 PM",
+    "result": "130-42-578"
+  },
+  {
+    "id": "f0ed5185-a669-4e7f-baa4-94cc9a89928c",
+    "name": "MILAN DAY",
+    "time": "03:15 PM",
+    "result": "356-47-124"
+  },
+  {
+    "id": "64cb5cde-d54f-461d-8757-af4f081111bc",
+    "name": "RAJDHANI",
+    "time": "08:30 PM",
+    "result": "1283839993"
+  },
+  {
+    "id": "85457e82-19b7-4f20-bb37-a7531c2fcc89",
+    "name": "KALYAN NIGHT",
+    "time": "09:30 PM",
+    "result": "Not published"
+  },
+  {
+    "id": "84e6c951-b2aa-43fd-86fc-58fbeacd1895",
+    "name": "MILAN NIGHT",
+    "time": "10:00 PM",
+    "result": "Not published"
+  }
+]
